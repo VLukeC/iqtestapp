@@ -8,8 +8,8 @@ from selenium.common.exceptions import TimeoutException, UnexpectedAlertPresentE
 
 BASE_URL = os.environ.get("TEST_BASE_URL", "http://localhost:5173").rstrip("/")
 WAIT_SECONDS = int(os.environ.get("TEST_WAIT_SECONDS", "120"))
-VALID_EMAIL = os.environ.get("TEST_LOGIN_EMAIL", "lreed0383@gmail.com")
-VALID_PASSWORD = os.environ.get("TEST_LOGIN_PASSWORD", "123123")
+VALID_EMAIL = os.environ.get("TEST_LOGIN_EMAIL")
+VALID_PASSWORD = os.environ.get("TEST_LOGIN_PASSWORD")
 
 
 def reset_session(driver):
@@ -123,6 +123,9 @@ def test_quiz_generation(driver, length):
 
 
 def main():
+    if not VALID_EMAIL or not VALID_PASSWORD:
+        raise SystemExit("Set TEST_LOGIN_EMAIL and TEST_LOGIN_PASSWORD for quiz testing.")
+
     options = webdriver.ChromeOptions()
     if os.environ.get("TEST_HEADLESS", "0") == "1":
         options.add_argument("--headless=new")

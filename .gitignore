@@ -2,6 +2,8 @@
 .env
 /node_modules/
 .venv/
+/.ci-venv/
+/ci-artifacts/
 /.tools/
 **/__pycache__/
 

@@ -6,6 +6,8 @@ README.md
 .env
 .env.*
 .venv
+.ci-venv
+ci-artifacts
 **/__pycache__
 **/*.pyc
 *.backup

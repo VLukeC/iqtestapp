@@ -14,8 +14,8 @@ WAIT_SECONDS = int(os.environ.get("TEST_WAIT_SECONDS", "20"))
 TEST_EMAILS = ["selenium-invalid@example.com"]
 PASSWORD_LENGTHS = [0, 1, 8, 16]
 
-VALID_EMAIL = os.environ.get("TEST_LOGIN_EMAIL", "sam_shojaie@yahoo.com")
-VALID_PASSWORD = os.environ.get("TEST_LOGIN_PASSWORD", "123456")
+VALID_EMAIL = os.environ.get("TEST_LOGIN_EMAIL")
+VALID_PASSWORD = os.environ.get("TEST_LOGIN_PASSWORD")
 
 EXPECTED_REJECTIONS = {
     "invalid login credentials",
