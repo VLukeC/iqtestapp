@@ -10,6 +10,7 @@ pipeline {
 
     triggers {
         githubPush()
+        pollSCM('* * * * *')
     }
 
     parameters {
