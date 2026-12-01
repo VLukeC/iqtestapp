@@ -1,10 +1,11 @@
+
 pipeline {
     agent any
 
     options {
         skipDefaultCheckout()
         disableConcurrentBuilds()
-        timeout(time: 20, unit: 'MINUTES')
+        timeout(time: 60, unit: 'MINUTES')
     }
 
     triggers {
@@ -12,11 +13,18 @@ pipeline {
     }
 
     parameters {
-        string(name: 'SUPABASE_URL', defaultValue: 'https://fzpzwdhgsbowqzbuyxpk.supabase.co', description: 'Hosted Supabase API URL for the published web image')
-        string(name: 'DOCKERHUB_NAMESPACE', defaultValue: '', description: 'Docker Hub user or organization. Leave blank to use the login username.')
+        string(name: 'SUPABASE_URL', defaultValue: 'https://fzpzwdhgsbowqzbuyxpk.supabase.co')
+        string(name: 'DOCKERHUB_NAMESPACE', defaultValue: '')
+    }
+
+    environment {
+        TF_VAR_subscription_id = '6b3aaf39-c6ab-4ffe-9ea8-095666f13815'
+        ARM_USE_MSI = 'true'
+        ARM_USE_CLI = 'false'
     }
 
     stages {
+
         stage('Checkout main') {
             steps {
                 script {
@@ -25,7 +33,6 @@ pipeline {
                         error('Configure the Pipeline from SCM to check out */main.')
                     }
                     env.GIT_COMMIT = revision.GIT_COMMIT
-                    echo "Building main commit ${env.GIT_COMMIT}"
                 }
             }
         }
@@ -36,6 +43,7 @@ pipeline {
                 VITE_SUPABASE_ANON_KEY = 'local-selenium-test-key'
                 VITE_SUPABASE_SAME_ORIGIN = 'false'
             }
+
             steps {
                 sh 'npm ci'
                 sh 'npm run typecheck'
@@ -47,6 +55,7 @@ pipeline {
             steps {
                 sh 'sh selenuim_test/run-ci.sh'
             }
+
             post {
                 always {
                     archiveArtifacts artifacts: 'ci-artifacts/*.log', allowEmptyArchive: true
@@ -62,26 +71,205 @@ pipeline {
                 ]) {
                     sh '''
                         set +x
+
                         export DOCKER_CONFIG
                         DOCKER_CONFIG=$(mktemp -d)
                         trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-                        printf '%s\n' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USER" --password-stdin
+
+                        printf '%s\\n' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USER" --password-stdin
 
                         namespace=${DOCKERHUB_NAMESPACE:-$DOCKERHUB_USER}
                         tag="build-$BUILD_NUMBER-$(git rev-parse --short=12 "$GIT_COMMIT")"
+
                         web="docker.io/$namespace/iqtestapp:$tag"
                         api="docker.io/$namespace/iqtestapp-api:$tag"
 
-                        docker build --tag "$web" \
-                            --build-arg "VITE_SUPABASE_URL=$SUPABASE_URL" \
-                            --build-arg VITE_SUPABASE_ANON_KEY \
+                        docker build --tag "$web" \\
+                            --build-arg "VITE_SUPABASE_URL=$SUPABASE_URL" \\
+                            --build-arg VITE_SUPABASE_ANON_KEY \\
                             --build-arg VITE_SUPABASE_SAME_ORIGIN=false .
+
                         docker build --tag "$api" --file api/Dockerfile .
+
                         docker push "$web"
                         docker push "$api"
+
+                        echo "$web" > .web-image
+                        echo "$api" > .api-image
                     '''
+
+                    script {
+                        env.WEB_IMAGE = readFile('.web-image').trim()
+                        env.API_IMAGE = readFile('.api-image').trim()
+                    }
                 }
             }
+        }
+
+        stage('Terraform Deployment') {
+            environment {
+                DEPLOY_KEY = credentials('deployment-ssh-key')
+            }
+
+            steps {
+                sh '''
+                    export TF_VAR_ssh_public_key
+                    TF_VAR_ssh_public_key=$(ssh-keygen -y -P "" -f "$DEPLOY_KEY")
+
+                    mkdir -p "$HOME/iqtest-tfstate"
+
+                    terraform -chdir=terraform init -reconfigure \\
+                        -backend-config="path=$HOME/iqtest-tfstate/terraform.tfstate"
+
+                    terraform -chdir=terraform apply -auto-approve -input=false
+                '''
+
+                script {
+                    env.DEPLOY_IP = sh(
+                        script: 'terraform -chdir=terraform output -raw private_ip',
+                        returnStdout: true
+                    ).trim()
+
+                    echo "Deployment VM: ${env.DEPLOY_IP}"
+                }
+            }
+        }
+
+        stage('Ansible Configuration') {
+            environment {
+                DEPLOY_KEY = credentials('deployment-ssh-key')
+            }
+
+            steps {
+                sh '''
+                    export ANSIBLE_CONFIG="$WORKSPACE/ansible/ansible.cfg"
+
+                    ansible-playbook -i "$DEPLOY_IP," \\
+                        -u azureuser \\
+                        --private-key "$DEPLOY_KEY" \\
+                        --ssh-common-args="-o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes" \\
+                        ansible/playbook.yml
+                '''
+            }
+        }
+
+        stage('Container Execution') {
+            environment {
+                DEPLOY_KEY = credentials('deployment-ssh-key')
+                GEMINI_API_KEY = credentials('gemini-api-key')
+            }
+
+            steps {
+                sh '''
+                    set +x
+
+                    ssh -i "$DEPLOY_KEY" azureuser@$DEPLOY_IP \
+                        "mkdir -p ~/iqtest-deploy/docker"
+
+                    scp -i "$DEPLOY_KEY" compose.deploy.yaml \
+                        azureuser@$DEPLOY_IP:~/iqtest-deploy/
+
+                    scp -i "$DEPLOY_KEY" docker/nginx.deploy.conf \
+                        azureuser@$DEPLOY_IP:~/iqtest-deploy/docker/
+
+                    printf '%s\\n' "$WEB_IMAGE" "$API_IMAGE" "$GEMINI_API_KEY" |
+                    ssh -i "$DEPLOY_KEY" azureuser@$DEPLOY_IP '
+                        set -e
+                        read -r WEB_IMAGE
+                        read -r API_IMAGE
+                        read -r GEMINI_API_KEY
+
+                        export WEB_IMAGE API_IMAGE GEMINI_API_KEY
+
+                        cd ~/iqtest-deploy
+
+                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \
+                            docker compose -f compose.deploy.yaml pull
+
+                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \
+                            docker compose -f compose.deploy.yaml up -d --wait
+
+                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \
+                            docker compose -f compose.deploy.yaml ps
+
+                        curl -fsS --retry 10 --retry-connrefused \
+                            http://127.0.0.1:3000/ > /dev/null
+                    '
+                '''
+            }
+        }
+
+        stage('Kubernetes Orchestration') {
+            environment {
+                DEPLOY_KEY = credentials('deployment-ssh-key')
+                GEMINI_API_KEY = credentials('gemini-api-key')
+            }
+
+            steps {
+                sh '''
+                    set +x
+
+                    mkdir -p .jenkins-deploy
+
+                    envsubst '$WEB_IMAGE $API_IMAGE' \
+                        < kubernetes/deployment.yaml \
+                        > .jenkins-deploy/deployment.yaml
+
+                    ssh -i "$DEPLOY_KEY" azureuser@$DEPLOY_IP \
+                        "mkdir -p ~/iqtest-deploy/kubernetes"
+
+                    scp -i "$DEPLOY_KEY" \
+                        .jenkins-deploy/deployment.yaml \
+                        kubernetes/service.yaml \
+                        kubernetes/configmap.yaml \
+                        azureuser@$DEPLOY_IP:~/iqtest-deploy/kubernetes/
+
+                    printf '%s\\n' "$WEB_IMAGE" "$API_IMAGE" "$GEMINI_API_KEY" |
+                    ssh -i "$DEPLOY_KEY" azureuser@$DEPLOY_IP '
+                        set -e
+                        read -r WEB_IMAGE
+                        read -r API_IMAGE
+                        read -r GEMINI_API_KEY
+
+                        export WEB_IMAGE API_IMAGE GEMINI_API_KEY
+
+                        cd ~/iqtest-deploy
+
+                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \
+                            docker compose -f compose.deploy.yaml down
+
+                        printf "%s" "$GEMINI_API_KEY" |
+                            sudo k3s kubectl create secret generic iqtest-secrets \
+                            --from-file=GEMINI_API_KEY=/dev/stdin \
+                            --dry-run=client -o yaml |
+                            sudo k3s kubectl apply -f -
+
+                        sudo k3s kubectl apply -f kubernetes/configmap.yaml
+                        sudo k3s kubectl apply -f kubernetes/service.yaml
+                        sudo k3s kubectl apply -f kubernetes/deployment.yaml
+
+                        sudo k3s kubectl rollout status deployment/iqtest-web --timeout=300s
+                        sudo k3s kubectl rollout status deployment/iqtest-api --timeout=300s
+                        sudo k3s kubectl rollout status deployment/iqtest-gateway --timeout=300s
+
+                        sudo k3s kubectl get pods
+                        sudo k3s kubectl get services
+                    '
+
+                    curl -fsS --retry 10 --retry-connrefused \
+                        "http://$DEPLOY_IP:30080/" > /dev/null
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'Pipeline completed successfully!'
+        }
+
+        failure {
+            echo 'Pipeline failed. Check console output.'
         }
     }
 }

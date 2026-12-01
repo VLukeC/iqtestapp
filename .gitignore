@@ -16,3 +16,20 @@ api/__pycache__/models.cpython-313.pyc
 # Local database backups
 *.backup
 *.backup.gz
+
+
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.tfplan
+crash.log
+crash.*.log
+
+
+# Jenkins generated files
+.web-image
+.api-image
+.jenkins-deploy/
