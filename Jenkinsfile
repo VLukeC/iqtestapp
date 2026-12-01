@@ -211,7 +211,7 @@ pipeline {
 
             steps {
                 sh '''
-                    git branch --show-currentset -eu
+                    git branch --show-current set -eu
                     set +x
 
                     mkdir -p .jenkins-deploy
