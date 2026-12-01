@@ -15,6 +15,8 @@ pipeline {
     parameters {
         string(name: 'SUPABASE_URL', defaultValue: 'https://fzpzwdhgsbowqzbuyxpk.supabase.co')
         string(name: 'DOCKERHUB_NAMESPACE', defaultValue: '')
+        choice(name: 'DEPLOY_CLOUD', choices: ['aws', 'azure'],
+            description: 'Terraform target. Azure deploys to East US 2.')
     }
 
     stages {
@@ -103,34 +105,55 @@ pipeline {
 
         stage('Terraform Deployment') {
             environment {
-                AWS_ACCESS_KEY_ID = credentials('aws-access-key-id')
-                AWS_SECRET_ACCESS_KEY = credentials('aws-secret-access-key')
                 DEPLOY_KEY = credentials('deployment-ssh-key')
             }
 
             steps {
-                sh '''
-                    set -eu
-                    set +x
-
-                    export TF_VAR_ssh_public_key
-                    TF_VAR_ssh_public_key=$(ssh-keygen -y -P "" -f "$DEPLOY_KEY")
-
-                    mkdir -p "$HOME/iqtest-tfstate"
-
-                    terraform -chdir=terraform init -reconfigure \\
-                        -backend-config="path=$HOME/iqtest-tfstate/aws.tfstate"
-
-                    terraform -chdir=terraform apply -auto-approve -input=false
-                '''
-
                 script {
-                    env.DEPLOY_IP = sh(
-                        script: 'terraform -chdir=terraform output -raw public_ip',
-                        returnStdout: true
-                    ).trim()
+                    def provision = { root, stateFile ->
+                        withEnv(['TF_ROOT=' + root, 'TF_STATE_FILE=' + stateFile]) {
+                            sh '''
+                                set -eu
+                                set +x
+                                export TF_VAR_ssh_public_key
+                                TF_VAR_ssh_public_key=$(ssh-keygen -y -P "" -f "$DEPLOY_KEY")
 
-                    echo "Deployment VM: ${env.DEPLOY_IP}"
+                                mkdir -p "$HOME/iqtest-tfstate"
+
+                                terraform -chdir="$TF_ROOT" init -reconfigure \\
+                                    -backend-config="path=$HOME/iqtest-tfstate/$TF_STATE_FILE"
+
+                                terraform -chdir="$TF_ROOT" apply -auto-approve -input=false
+                            '''
+
+                            env.DEPLOY_IP = sh(
+                                script: 'terraform -chdir="$TF_ROOT" output -raw public_ip',
+                                returnStdout: true
+                            ).trim()
+                        }
+                    }
+
+                    env.DEPLOY_CLOUD = params.DEPLOY_CLOUD ?: 'aws'
+                    if (env.DEPLOY_CLOUD == 'azure') {
+                        env.DEPLOY_USER = 'azureuser'
+                        withEnv([
+                            'TF_VAR_subscription_id=6b3aaf39-c6ab-4ffe-9ea8-095666f13815',
+                            'ARM_USE_MSI=true',
+                            'ARM_USE_CLI=false'
+                        ]) {
+                            provision('terraform/azure', 'azure-eastus2.tfstate')
+                        }
+                    } else {
+                        env.DEPLOY_USER = 'ubuntu'
+                        withCredentials([
+                            string(credentialsId: 'aws-access-key-id', variable: 'AWS_ACCESS_KEY_ID'),
+                            string(credentialsId: 'aws-secret-access-key', variable: 'AWS_SECRET_ACCESS_KEY')
+                        ]) {
+                            provision('terraform', 'aws.tfstate')
+                        }
+                    }
+
+                    echo('Deployment VM: ' + env.DEPLOY_IP)
                 }
             }
         }
@@ -145,7 +168,7 @@ pipeline {
                     export ANSIBLE_CONFIG="$WORKSPACE/ansible/ansible.cfg"
 
                     ansible-playbook -i "$DEPLOY_IP," \\
-                        -u ubuntu \\
+                        -u "$DEPLOY_USER" \\
                         --private-key "$DEPLOY_KEY" \\
                         --ssh-common-args="-o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes" \\
                         ansible/playbook.yml
@@ -164,17 +187,17 @@ pipeline {
                     set -eu
                     set +x
 
-                    ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=accept-new ubuntu@$DEPLOY_IP \\
+                    ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=accept-new $DEPLOY_USER@$DEPLOY_IP \\
                         "mkdir -p ~/iqtest-deploy/docker"
 
                     scp -i "$DEPLOY_KEY" compose.deploy.yaml \\
-                        ubuntu@$DEPLOY_IP:iqtest-deploy/
+                        $DEPLOY_USER@$DEPLOY_IP:iqtest-deploy/
 
                     scp -i "$DEPLOY_KEY" docker/nginx.deploy.conf \\
-                        ubuntu@$DEPLOY_IP:iqtest-deploy/docker/
+                        $DEPLOY_USER@$DEPLOY_IP:iqtest-deploy/docker/
 
                     printf '%s\\n' "$WEB_IMAGE" "$API_IMAGE" "$GEMINI_API_KEY" |
-                    ssh -i "$DEPLOY_KEY" ubuntu@$DEPLOY_IP '
+                    ssh -i "$DEPLOY_KEY" $DEPLOY_USER@$DEPLOY_IP '
                         set -eu
 
                         IFS= read -r WEB_IMAGE
@@ -211,7 +234,8 @@ pipeline {
 
             steps {
                 sh '''
-                    git branch --show-current set -eu
+                    set -eu
+                    git branch --show-current
                     set +x
 
                     mkdir -p .jenkins-deploy
@@ -220,17 +244,17 @@ pipeline {
                         < kubernetes/deployment.yaml \\
                         > .jenkins-deploy/deployment.yaml
 
-                    ssh -i "$DEPLOY_KEY" ubuntu@$DEPLOY_IP \\
+                    ssh -i "$DEPLOY_KEY" $DEPLOY_USER@$DEPLOY_IP \\
                         "mkdir -p ~/iqtest-deploy/kubernetes"
 
                     scp -i "$DEPLOY_KEY" \\
                         .jenkins-deploy/deployment.yaml \\
                         kubernetes/service.yaml \\
                         kubernetes/configmap.yaml \\
-                        ubuntu@$DEPLOY_IP:iqtest-deploy/kubernetes/
+                        $DEPLOY_USER@$DEPLOY_IP:iqtest-deploy/kubernetes/
 
                     printf '%s\\n' "$WEB_IMAGE" "$API_IMAGE" "$GEMINI_API_KEY" |
-                    ssh -i "$DEPLOY_KEY" ubuntu@$DEPLOY_IP '
+                    ssh -i "$DEPLOY_KEY" $DEPLOY_USER@$DEPLOY_IP '
                         set -eu
 
                         IFS= read -r WEB_IMAGE
@@ -263,8 +287,12 @@ pipeline {
                         sudo k3s kubectl get services
                     '
 
-                    curl -fsS --retry 10 --retry-connrefused \\
-                        "http://$DEPLOY_IP:30080/" > /dev/null
+                    if [ "$DEPLOY_CLOUD" = azure ]; then
+                        ssh -i "$DEPLOY_KEY" "$DEPLOY_USER@$DEPLOY_IP" \\
+                            'curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:30080/ > /dev/null'
+                    else
+                        curl -fsS --retry 10 --retry-connrefused "http://$DEPLOY_IP:30080/" > /dev/null
+                    fi
 
                     echo "Kubernetes application running successfully"
                 '''
