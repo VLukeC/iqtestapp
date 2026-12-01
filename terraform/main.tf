@@ -1,4 +1,3 @@
-
 terraform {
   required_providers {
     azurerm = {
@@ -15,23 +14,28 @@ provider "azurerm" {
   resource_provider_registrations = "none"
 }
 
-data "azurerm_resource_group" "existing" {
+data "azurerm_resource_group" "deployment" {
   name = var.resource_group_name
 }
 
-data "azurerm_subnet" "existing" {
-  name                 = var.subnet_name
-  virtual_network_name = "iqtest-jenkinsVNET"
-  resource_group_name  = var.resource_group_name
+resource "azurerm_virtual_network" "deployment" {
+  name                = "${var.vm_name}-vnet"
+  location            = var.location
+  resource_group_name = data.azurerm_resource_group.deployment.name
+  address_space       = ["10.42.0.0/16"]
 }
 
-
-
+resource "azurerm_subnet" "deployment" {
+  name                 = "${var.vm_name}-subnet"
+  resource_group_name  = data.azurerm_resource_group.deployment.name
+  virtual_network_name = azurerm_virtual_network.deployment.name
+  address_prefixes     = ["10.42.0.0/24"]
+}
 
 resource "azurerm_public_ip" "deployment" {
   name                = "${var.vm_name}-ip"
   location            = var.location
-  resource_group_name = var.resource_group_name
+  resource_group_name = data.azurerm_resource_group.deployment.name
   allocation_method   = "Static"
   sku                 = "Standard"
 }
@@ -39,7 +43,7 @@ resource "azurerm_public_ip" "deployment" {
 resource "azurerm_network_security_group" "deployment" {
   name                = "${var.vm_name}-nsg"
   location            = var.location
-  resource_group_name = var.resource_group_name
+  resource_group_name = data.azurerm_resource_group.deployment.name
 
   security_rule {
     name                       = "Allow-Jenkins-SSH"
@@ -49,7 +53,7 @@ resource "azurerm_network_security_group" "deployment" {
     protocol                   = "Tcp"
     source_port_range          = "*"
     destination_port_range     = "22"
-    source_address_prefix      = "10.0.0.4/32"
+    source_address_prefix      = "${var.jenkins_public_ip}/32"
     destination_address_prefix = "*"
   }
 }
@@ -57,11 +61,11 @@ resource "azurerm_network_security_group" "deployment" {
 resource "azurerm_network_interface" "deployment" {
   name                = "${var.vm_name}-nic"
   location            = var.location
-  resource_group_name = var.resource_group_name
+  resource_group_name = data.azurerm_resource_group.deployment.name
 
   ip_configuration {
     name                          = "internal"
-    subnet_id                     = data.azurerm_subnet.existing.id
+    subnet_id                     = azurerm_subnet.deployment.id
     private_ip_address_allocation = "Dynamic"
     public_ip_address_id          = azurerm_public_ip.deployment.id
   }
@@ -74,7 +78,7 @@ resource "azurerm_network_interface_security_group_association" "deployment" {
 
 resource "azurerm_linux_virtual_machine" "deployment" {
   name                            = var.vm_name
-  resource_group_name             = var.resource_group_name
+  resource_group_name             = data.azurerm_resource_group.deployment.name
   location                        = var.location
   size                            = var.vm_size
   admin_username                  = var.admin_username

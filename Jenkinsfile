@@ -126,7 +126,7 @@ pipeline {
 
                 script {
                     env.DEPLOY_IP = sh(
-                        script: 'terraform -chdir=terraform output -raw private_ip',
+                        script: 'terraform -chdir=terraform output -raw public_ip',
                         returnStdout: true
                     ).trim()
 
@@ -254,10 +254,8 @@ pipeline {
 
                         sudo k3s kubectl get pods
                         sudo k3s kubectl get services
+                        curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:30080/ > /dev/null
                     '
-
-                    curl -fsS --retry 10 --retry-connrefused \
-                        "http://$DEPLOY_IP:30080/" > /dev/null
                 '''
             }
         }

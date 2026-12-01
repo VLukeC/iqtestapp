@@ -1,19 +1,18 @@
-
 variable "subscription_id" {
   description = "Azure subscription ID"
   type        = string
 }
 
 variable "resource_group_name" {
-  description = "Existing Azure resource group"
+  description = "Existing resource group managed by the Jenkins deployment identity"
   type        = string
-  default     = "rg-iqtest-jenkins"
+  default     = "rg-iqtest-deploy"
 }
 
 variable "location" {
   description = "Azure region"
   type        = string
-  default     = "canadaeast"
+  default     = "eastus2"
 }
 
 variable "vm_name" {
@@ -25,7 +24,7 @@ variable "vm_name" {
 variable "vm_size" {
   description = "Azure virtual machine size"
   type        = string
-  default     = "Standard_B2s"
+  default     = "Standard_D2s_v6"
 }
 
 variable "admin_username" {
@@ -39,8 +38,13 @@ variable "ssh_public_key" {
   type        = string
 }
 
-variable "subnet_name" {
-  description = "Existing Azure subnet name"
+variable "jenkins_public_ip" {
+  description = "Static outbound IPv4 address of the Jenkins agent allowed to SSH to the VM"
   type        = string
-  default     = "iqtest-jenkinsSubnet"
+  default     = "40.86.209.167"
+
+  validation {
+    condition     = can(cidrnetmask("${var.jenkins_public_ip}/32"))
+    error_message = "jenkins_public_ip must be a single IPv4 address."
+  }
 }
