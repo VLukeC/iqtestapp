@@ -1,107 +1,76 @@
 
 terraform {
   required_providers {
-    azurerm = {
-      source  = "hashicorp/azurerm"
-      version = "~> 4.0"
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
     }
   }
 }
 
-provider "azurerm" {
-  features {}
-
-  subscription_id                 = var.subscription_id
-  resource_provider_registrations = "none"
+provider "aws" {
+  region = var.aws_region
 }
 
-data "azurerm_resource_group" "existing" {
-  name = var.resource_group_name
+data "aws_vpc" "default" {
+  default = true
 }
 
-data "azurerm_subnet" "existing" {
-  name                 = var.subnet_name
-  virtual_network_name = "iqtest-jenkinsVNET"
-  resource_group_name  = var.resource_group_name
-}
+data "aws_ami" "ubuntu" {
+  most_recent = true
+  owners      = ["099720109477"]
 
-
-
-
-resource "azurerm_public_ip" "deployment" {
-  name                = "${var.vm_name}-ip"
-  location            = var.location
-  resource_group_name = var.resource_group_name
-  allocation_method   = "Static"
-  sku                 = "Standard"
-}
-
-resource "azurerm_network_security_group" "deployment" {
-  name                = "${var.vm_name}-nsg"
-  location            = var.location
-  resource_group_name = var.resource_group_name
-
-  security_rule {
-    name                       = "Allow-Jenkins-SSH"
-    priority                   = 100
-    direction                  = "Inbound"
-    access                     = "Allow"
-    protocol                   = "Tcp"
-    source_port_range          = "*"
-    destination_port_range     = "22"
-    source_address_prefix      = "10.0.0.4/32"
-    destination_address_prefix = "*"
+  filter {
+    name   = "name"
+    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"]
   }
 }
 
-resource "azurerm_network_interface" "deployment" {
-  name                = "${var.vm_name}-nic"
-  location            = var.location
-  resource_group_name = var.resource_group_name
+resource "aws_key_pair" "deployment" {
+  key_name   = "iqtest-deployment-key"
+  public_key = var.ssh_public_key
+}
 
-  ip_configuration {
-    name                          = "internal"
-    subnet_id                     = data.azurerm_subnet.existing.id
-    private_ip_address_allocation = "Dynamic"
-    public_ip_address_id          = azurerm_public_ip.deployment.id
+resource "aws_security_group" "deployment" {
+  name        = "iqtest-deployment-sg"
+  description = "Allow access from Jenkins"
+  vpc_id      = data.aws_vpc.default.id
+
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = [var.jenkins_ip]
+  }
+
+  ingress {
+    from_port   = 30080
+    to_port     = 30080
+    protocol    = "tcp"
+    cidr_blocks = [var.jenkins_ip]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
   }
 }
 
-resource "azurerm_network_interface_security_group_association" "deployment" {
-  network_interface_id      = azurerm_network_interface.deployment.id
-  network_security_group_id = azurerm_network_security_group.deployment.id
-}
+resource "aws_instance" "deployment" {
+  ami                         = data.aws_ami.ubuntu.id
+  instance_type               = var.instance_type
+  key_name                    = aws_key_pair.deployment.key_name
+  vpc_security_group_ids      = [aws_security_group.deployment.id]
+  associate_public_ip_address = true
 
-resource "azurerm_linux_virtual_machine" "deployment" {
-  name                            = var.vm_name
-  resource_group_name             = var.resource_group_name
-  location                        = var.location
-  size                            = var.vm_size
-  admin_username                  = var.admin_username
-  disable_password_authentication = true
-
-  network_interface_ids = [
-    azurerm_network_interface.deployment.id
-  ]
-
-  admin_ssh_key {
-    username   = var.admin_username
-    public_key = var.ssh_public_key
+  root_block_device {
+    volume_size = 20
+    volume_type = "gp3"
   }
 
-  os_disk {
-    caching              = "ReadWrite"
-    storage_account_type = "Standard_LRS"
+  tags = {
+    Name = "iqtest-deployment"
   }
-
-  source_image_reference {
-    publisher = "Canonical"
-    offer     = "ubuntu-24_04-lts"
-    sku       = "server"
-    version   = "latest"
-  }
-
-  depends_on = [
-    azurerm_network_interface_security_group_association.deployment
-  ]
 }

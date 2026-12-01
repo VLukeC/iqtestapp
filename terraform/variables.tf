@@ -1,46 +1,19 @@
 
-variable "subscription_id" {
-  description = "Azure subscription ID"
-  type        = string
+variable "aws_region" {
+  type    = string
+  default = "ca-central-1"
 }
 
-variable "resource_group_name" {
-  description = "Existing Azure resource group"
-  type        = string
-  default     = "rg-iqtest-jenkins"
-}
-
-variable "location" {
-  description = "Azure region"
-  type        = string
-  default     = "canadaeast"
-}
-
-variable "vm_name" {
-  description = "Deployment virtual machine name"
-  type        = string
-  default     = "iqtest-deployment"
-}
-
-variable "vm_size" {
-  description = "Azure virtual machine size"
-  type        = string
-  default     = "Standard_B2s"
-}
-
-variable "admin_username" {
-  description = "Deployment server username"
-  type        = string
-  default     = "azureuser"
+variable "instance_type" {
+  type    = string
+  default = "t3.medium"
 }
 
 variable "ssh_public_key" {
-  description = "SSH public key for the deployment VM"
-  type        = string
+  type = string
 }
 
-variable "subnet_name" {
-  description = "Existing Azure subnet name"
-  type        = string
-  default     = "iqtest-jenkinsSubnet"
+variable "jenkins_ip" {
+  type    = string
+  default = "40.86.209.167/32"
 }

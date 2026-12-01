@@ -17,12 +17,6 @@ pipeline {
         string(name: 'DOCKERHUB_NAMESPACE', defaultValue: '')
     }
 
-    environment {
-        TF_VAR_subscription_id = '6b3aaf39-c6ab-4ffe-9ea8-095666f13815'
-        ARM_USE_MSI = 'true'
-        ARM_USE_CLI = 'false'
-    }
-
     stages {
 
         stage('Checkout main') {
@@ -70,6 +64,7 @@ pipeline {
                     string(credentialsId: 'supabase-publishable-key', variable: 'VITE_SUPABASE_ANON_KEY')
                 ]) {
                     sh '''
+                        set -eu
                         set +x
 
                         export DOCKER_CONFIG
@@ -108,25 +103,30 @@ pipeline {
 
         stage('Terraform Deployment') {
             environment {
+                AWS_ACCESS_KEY_ID = credentials('aws-access-key-id')
+                AWS_SECRET_ACCESS_KEY = credentials('aws-secret-access-key')
                 DEPLOY_KEY = credentials('deployment-ssh-key')
             }
 
             steps {
                 sh '''
+                    set -eu
+                    set +x
+
                     export TF_VAR_ssh_public_key
                     TF_VAR_ssh_public_key=$(ssh-keygen -y -P "" -f "$DEPLOY_KEY")
 
                     mkdir -p "$HOME/iqtest-tfstate"
 
                     terraform -chdir=terraform init -reconfigure \\
-                        -backend-config="path=$HOME/iqtest-tfstate/terraform.tfstate"
+                        -backend-config="path=$HOME/iqtest-tfstate/aws.tfstate"
 
                     terraform -chdir=terraform apply -auto-approve -input=false
                 '''
 
                 script {
                     env.DEPLOY_IP = sh(
-                        script: 'terraform -chdir=terraform output -raw private_ip',
+                        script: 'terraform -chdir=terraform output -raw public_ip',
                         returnStdout: true
                     ).trim()
 
@@ -145,7 +145,7 @@ pipeline {
                     export ANSIBLE_CONFIG="$WORKSPACE/ansible/ansible.cfg"
 
                     ansible-playbook -i "$DEPLOY_IP," \\
-                        -u azureuser \\
+                        -u ubuntu \\
                         --private-key "$DEPLOY_KEY" \\
                         --ssh-common-args="-o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes" \\
                         ansible/playbook.yml
@@ -161,39 +161,43 @@ pipeline {
 
             steps {
                 sh '''
+                    set -eu
                     set +x
 
-                    ssh -i "$DEPLOY_KEY" azureuser@$DEPLOY_IP \
+                    ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=accept-new ubuntu@$DEPLOY_IP \\
                         "mkdir -p ~/iqtest-deploy/docker"
 
-                    scp -i "$DEPLOY_KEY" compose.deploy.yaml \
-                        azureuser@$DEPLOY_IP:~/iqtest-deploy/
+                    scp -i "$DEPLOY_KEY" compose.deploy.yaml \\
+                        ubuntu@$DEPLOY_IP:iqtest-deploy/
 
-                    scp -i "$DEPLOY_KEY" docker/nginx.deploy.conf \
-                        azureuser@$DEPLOY_IP:~/iqtest-deploy/docker/
+                    scp -i "$DEPLOY_KEY" docker/nginx.deploy.conf \\
+                        ubuntu@$DEPLOY_IP:iqtest-deploy/docker/
 
                     printf '%s\\n' "$WEB_IMAGE" "$API_IMAGE" "$GEMINI_API_KEY" |
-                    ssh -i "$DEPLOY_KEY" azureuser@$DEPLOY_IP '
-                        set -e
-                        read -r WEB_IMAGE
-                        read -r API_IMAGE
-                        read -r GEMINI_API_KEY
+                    ssh -i "$DEPLOY_KEY" ubuntu@$DEPLOY_IP '
+                        set -eu
+
+                        IFS= read -r WEB_IMAGE
+                        IFS= read -r API_IMAGE
+                        IFS= read -r GEMINI_API_KEY
 
                         export WEB_IMAGE API_IMAGE GEMINI_API_KEY
 
                         cd ~/iqtest-deploy
 
-                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \
+                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \\
                             docker compose -f compose.deploy.yaml pull
 
-                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \
+                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \\
                             docker compose -f compose.deploy.yaml up -d --wait
 
-                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \
+                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \\
                             docker compose -f compose.deploy.yaml ps
 
-                        curl -fsS --retry 10 --retry-connrefused \
+                        curl -fsS --retry 10 --retry-connrefused \\
                             http://127.0.0.1:3000/ > /dev/null
+
+                        echo "Docker application running successfully"
                     '
                 '''
             }
@@ -207,42 +211,44 @@ pipeline {
 
             steps {
                 sh '''
+                    git branch --show-currentset -eu
                     set +x
 
                     mkdir -p .jenkins-deploy
 
-                    envsubst '$WEB_IMAGE $API_IMAGE' \
-                        < kubernetes/deployment.yaml \
+                    envsubst '$WEB_IMAGE $API_IMAGE' \\
+                        < kubernetes/deployment.yaml \\
                         > .jenkins-deploy/deployment.yaml
 
-                    ssh -i "$DEPLOY_KEY" azureuser@$DEPLOY_IP \
+                    ssh -i "$DEPLOY_KEY" ubuntu@$DEPLOY_IP \\
                         "mkdir -p ~/iqtest-deploy/kubernetes"
 
-                    scp -i "$DEPLOY_KEY" \
-                        .jenkins-deploy/deployment.yaml \
-                        kubernetes/service.yaml \
-                        kubernetes/configmap.yaml \
-                        azureuser@$DEPLOY_IP:~/iqtest-deploy/kubernetes/
+                    scp -i "$DEPLOY_KEY" \\
+                        .jenkins-deploy/deployment.yaml \\
+                        kubernetes/service.yaml \\
+                        kubernetes/configmap.yaml \\
+                        ubuntu@$DEPLOY_IP:iqtest-deploy/kubernetes/
 
                     printf '%s\\n' "$WEB_IMAGE" "$API_IMAGE" "$GEMINI_API_KEY" |
-                    ssh -i "$DEPLOY_KEY" azureuser@$DEPLOY_IP '
-                        set -e
-                        read -r WEB_IMAGE
-                        read -r API_IMAGE
-                        read -r GEMINI_API_KEY
+                    ssh -i "$DEPLOY_KEY" ubuntu@$DEPLOY_IP '
+                        set -eu
+
+                        IFS= read -r WEB_IMAGE
+                        IFS= read -r API_IMAGE
+                        IFS= read -r GEMINI_API_KEY
 
                         export WEB_IMAGE API_IMAGE GEMINI_API_KEY
 
                         cd ~/iqtest-deploy
 
-                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \
+                        sudo --preserve-env=WEB_IMAGE,API_IMAGE,GEMINI_API_KEY \\
                             docker compose -f compose.deploy.yaml down
 
                         printf "%s" "$GEMINI_API_KEY" |
-                            sudo k3s kubectl create secret generic iqtest-secrets \
-                            --from-file=GEMINI_API_KEY=/dev/stdin \
+                            sudo k3s kubectl create secret generic iqtest-secrets \\
+                            --from-file=GEMINI_API_KEY=/dev/stdin \\
                             --dry-run=client -o yaml |
-                            sudo k3s kubectl apply -f -
+                            sudo k3s kubectl apply --server-side -f -
 
                         sudo k3s kubectl apply -f kubernetes/configmap.yaml
                         sudo k3s kubectl apply -f kubernetes/service.yaml
@@ -252,12 +258,15 @@ pipeline {
                         sudo k3s kubectl rollout status deployment/iqtest-api --timeout=300s
                         sudo k3s kubectl rollout status deployment/iqtest-gateway --timeout=300s
 
+                        sudo k3s kubectl get nodes
                         sudo k3s kubectl get pods
                         sudo k3s kubectl get services
                     '
 
-                    curl -fsS --retry 10 --retry-connrefused \
+                    curl -fsS --retry 10 --retry-connrefused \\
                         "http://$DEPLOY_IP:30080/" > /dev/null
+
+                    echo "Kubernetes application running successfully"
                 '''
             }
         }
