@@ -40,15 +40,15 @@ pipeline {
             }
 
             steps {
-                sh 'npm ci'
-                sh 'npm run typecheck'
-                sh 'npm run build'
+                sh label: 'Install npm dependencies', script: 'npm ci'
+                sh label: 'Check TypeScript types', script: 'npm run typecheck'
+                sh label: 'Build the web app', script: 'npm run build'
             }
         }
 
         stage('Selenium Tests') {
             steps {
-                sh 'sh selenuim_test/run-ci.sh'
+                sh label: 'Run Selenium tests', script: 'sh selenuim_test/run-ci.sh'
             }
 
             post {
@@ -64,7 +64,7 @@ pipeline {
                     usernamePassword(credentialsId: 'dockerhub', usernameVariable: 'DOCKERHUB_USER', passwordVariable: 'DOCKERHUB_TOKEN'),
                     string(credentialsId: 'supabase-publishable-key', variable: 'VITE_SUPABASE_ANON_KEY')
                 ]) {
-                    sh '''
+                    sh label: 'Build and publish web and API images', script: '''
                         set -eu
                         set +x
 
@@ -110,23 +110,27 @@ pipeline {
             }
 
             steps {
-                sh '''
+                sh label: 'Initialize Terraform', script: '''
+                    set -eu
+                    mkdir -p "$HOME/iqtest-tfstate"
+
+                    terraform -chdir=terraform init -reconfigure \\
+                        -backend-config="path=$HOME/iqtest-tfstate/aws.tfstate"
+                '''
+
+                sh label: 'Apply Terraform configuration', script: '''
                     set -eu
                     set +x
 
                     export TF_VAR_ssh_public_key
                     TF_VAR_ssh_public_key=$(ssh-keygen -y -P "" -f "$DEPLOY_KEY")
 
-                    mkdir -p "$HOME/iqtest-tfstate"
-
-                    terraform -chdir=terraform init -reconfigure \\
-                        -backend-config="path=$HOME/iqtest-tfstate/aws.tfstate"
-
                     terraform -chdir=terraform apply -auto-approve -input=false
                 '''
 
                 script {
                     env.DEPLOY_IP = sh(
+                        label: 'Read the deployment VM public IP',
                         script: 'terraform -chdir=terraform output -raw public_ip',
                         returnStdout: true
                     ).trim()
@@ -142,7 +146,7 @@ pipeline {
             }
 
             steps {
-                sh '''
+                sh label: 'Configure the deployment VM with Ansible', script: '''
                     export ANSIBLE_CONFIG="$WORKSPACE/ansible/ansible.cfg"
 
                     ansible-playbook -i "$DEPLOY_IP," \\
@@ -161,7 +165,7 @@ pipeline {
             }
 
             steps {
-                sh '''
+                sh label: 'Deploy and verify Docker Compose services', script: '''
                     set -eu
                     set +x
 
@@ -211,7 +215,7 @@ pipeline {
             }
 
             steps {
-                sh '''
+                sh label: 'Deploy and verify Kubernetes workloads', script: '''
                     set -eu
                     set +x
 
