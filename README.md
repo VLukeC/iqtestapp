@@ -16,6 +16,7 @@ A modern, production-ready template for building full-stack React applications u
 
 ## Getting Started
 
+
 ### Restored local Supabase
 
 The original database and storage volumes have been migrated to Ubuntu Docker
